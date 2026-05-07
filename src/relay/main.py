@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 
+from relay.auth import ReplayCache, verify_request
 from relay.store import BundleStore, MessageQueue
 from relay.wire import (
     MAX_ENVELOPE_BYTES,
@@ -15,7 +16,7 @@ from relay.wire import (
 
 app = FastAPI(
     title="CommOs Relay",
-    version="0.2.0",
+    version="0.3.0",
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
@@ -23,6 +24,22 @@ app = FastAPI(
 
 bundle_store = BundleStore()
 message_queue = MessageQueue()
+replay_cache = ReplayCache()
+
+
+async def _resolve_signing_pubkey(username: str) -> bytes | None:
+    stored = bundle_store.get(username)
+    if stored is None:
+        return None
+    return bytes.fromhex(stored.bundle.signing_public_key)
+
+
+async def authenticate(request: Request) -> str:
+    return await verify_request(
+        request,
+        replay_cache=replay_cache,
+        resolve_signing_pubkey=_resolve_signing_pubkey,
+    )
 
 
 @app.get("/health")
@@ -31,7 +48,27 @@ def health() -> dict[str, str]:
 
 
 @app.post("/register", status_code=status.HTTP_204_NO_CONTENT)
-def register(bundle: RegisterBundle) -> None:
+async def register(bundle: RegisterBundle, request: Request) -> None:
+    expected_pubkey = bytes.fromhex(bundle.signing_public_key)
+    asserted_username = await verify_request(
+        request,
+        replay_cache=replay_cache,
+        resolve_signing_pubkey=_resolve_signing_pubkey,
+        expected_signing_pubkey=expected_pubkey,
+    )
+    if asserted_username != bundle.username:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="username_mismatch",
+        )
+
+    existing = bundle_store.get(bundle.username)
+    if existing is not None and existing.bundle.signing_public_key != bundle.signing_public_key:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="username_already_bound_to_different_key",
+        )
+
     bundle_store.upsert(bundle)
 
 
@@ -73,7 +110,15 @@ def bundle_stats(username: str) -> dict[str, int]:
 
 
 @app.post("/messages", status_code=status.HTTP_204_NO_CONTENT)
-def queue_message(message: QueueMessage) -> None:
+async def queue_message(
+    message: QueueMessage,
+    asserted_username: str = Depends(authenticate),
+) -> None:
+    if asserted_username != message.from_username:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="from_username_mismatch",
+        )
     if bundle_store.get(message.to_username) is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -89,7 +134,15 @@ def queue_message(message: QueueMessage) -> None:
 
 
 @app.get("/messages/pending/{username}", response_model=PendingMessagesResponse)
-def fetch_pending(username: str) -> PendingMessagesResponse:
+async def fetch_pending(
+    username: str,
+    asserted_username: str = Depends(authenticate),
+) -> PendingMessagesResponse:
+    if asserted_username != username:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="cannot_pickup_for_others",
+        )
     if bundle_store.get(username) is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
