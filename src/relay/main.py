@@ -1,19 +1,28 @@
 from __future__ import annotations
 
+import json
+
 from fastapi import FastAPI, HTTPException, status
 
-from relay.store import BundleStore
-from relay.wire import FetchedBundle, RegisterBundle
+from relay.store import BundleStore, MessageQueue
+from relay.wire import (
+    MAX_ENVELOPE_BYTES,
+    FetchedBundle,
+    PendingMessagesResponse,
+    QueueMessage,
+    RegisterBundle,
+)
 
 app = FastAPI(
     title="CommOs Relay",
-    version="0.1.0",
+    version="0.2.0",
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
 )
 
 bundle_store = BundleStore()
+message_queue = MessageQueue()
 
 
 @app.get("/health")
@@ -59,20 +68,31 @@ def bundle_stats(username: str) -> dict[str, int]:
         "remaining_one_time_prekeys": bundle_store.remaining_one_time_prekeys(
             username
         ),
+        "pending_messages": message_queue.pending_count(username),
     }
 
 
-@app.post("/messages", status_code=status.HTTP_501_NOT_IMPLEMENTED)
-def queue_message() -> None:
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="messages_pending_implementation",
-    )
+@app.post("/messages", status_code=status.HTTP_204_NO_CONTENT)
+def queue_message(message: QueueMessage) -> None:
+    if bundle_store.get(message.to_username) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="recipient_unknown",
+        )
+    serialized = json.dumps(message.envelope).encode("utf-8")
+    if len(serialized) > MAX_ENVELOPE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="envelope_too_large",
+        )
+    message_queue.enqueue(message)
 
 
-@app.get("/messages/pending/{username}", status_code=status.HTTP_501_NOT_IMPLEMENTED)
-def fetch_pending(username: str) -> None:
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="messages_pending_implementation",
-    )
+@app.get("/messages/pending/{username}", response_model=PendingMessagesResponse)
+def fetch_pending(username: str) -> PendingMessagesResponse:
+    if bundle_store.get(username) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="bundle_not_found",
+        )
+    return PendingMessagesResponse(messages=message_queue.drain(username))

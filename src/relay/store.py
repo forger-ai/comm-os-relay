@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from threading import Lock
 from typing import Optional
 
-from relay.wire import PreKeyPublic, RegisterBundle
+from relay.wire import PendingMessage, PreKeyPublic, QueueMessage, RegisterBundle
 
 
 @dataclass
@@ -50,3 +51,34 @@ class BundleStore:
         with self._lock:
             stored = self._bundles.get(username)
             return len(stored.one_time_prekeys) if stored else 0
+
+
+class MessageQueue:
+    """Per-recipient FIFO queue of opaque envelopes."""
+
+    def __init__(self) -> None:
+        self._queues: dict[str, deque[PendingMessage]] = {}
+        self._lock = Lock()
+
+    def enqueue(self, message: QueueMessage) -> None:
+        pending = PendingMessage(
+            from_username=message.from_username,
+            received_at=datetime.now(timezone.utc),
+            envelope=message.envelope,
+        )
+        with self._lock:
+            self._queues.setdefault(message.to_username, deque()).append(pending)
+
+    def drain(self, username: str) -> list[PendingMessage]:
+        with self._lock:
+            queue = self._queues.get(username)
+            if not queue:
+                return []
+            messages = list(queue)
+            queue.clear()
+            return messages
+
+    def pending_count(self, username: str) -> int:
+        with self._lock:
+            queue = self._queues.get(username)
+            return len(queue) if queue else 0

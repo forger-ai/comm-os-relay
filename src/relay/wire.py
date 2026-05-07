@@ -9,7 +9,8 @@ preventing obvious abuse; cryptographic correctness is the client's job.
 
 from __future__ import annotations
 
-from typing import Optional
+from datetime import datetime
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
@@ -17,6 +18,7 @@ USERNAME_PATTERN = r"^[a-z0-9_]{3,32}$"
 HEX32 = r"^[0-9a-f]{64}$"
 HEX64 = r"^[0-9a-f]{128}$"
 MAX_OPK_PER_BUNDLE = 1000
+MAX_ENVELOPE_BYTES = 64 * 1024
 
 
 class SignedPreKeyPublic(BaseModel):
@@ -48,3 +50,24 @@ class FetchedBundle(BaseModel):
     signing_public_key: str
     signed_prekey: SignedPreKeyPublic
     one_time_prekey: Optional[PreKeyPublic] = None
+
+
+class QueueMessage(BaseModel):
+    """Envelope shipped from sender to relay for delivery to recipient.
+
+    The relay treats `envelope` as opaque: it only stores and forwards.
+    """
+
+    from_username: str = Field(pattern=USERNAME_PATTERN)
+    to_username: str = Field(pattern=USERNAME_PATTERN)
+    envelope: dict[str, Any]
+
+
+class PendingMessage(BaseModel):
+    from_username: str
+    received_at: datetime
+    envelope: dict[str, Any]
+
+
+class PendingMessagesResponse(BaseModel):
+    messages: list[PendingMessage]

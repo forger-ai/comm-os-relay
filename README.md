@@ -4,24 +4,21 @@ Thin relay server for [CommOs](../workspace/apps/comm-os). Stores bundles and ci
 
 ## Status
 
-Skeleton (v0.1.0). Bundle publication and lookup are implemented in memory; message queuing is stubbed and returns `501`.
+In-memory skeleton (v0.2.0). Bundle publication, lookup, and message queueing are implemented in memory. Persistence and request authentication are still pending.
 
 ## What this server does
 
 - Holds a registry of `username -> bundle` so a client can find another user's keys.
 - Consumes one one-time pre-key per `GET /bundle/{username}` and returns it alongside the rest of the bundle.
-- Returns `404` when a username is unknown.
-- Reports remaining one-time pre-keys per username for client refill decisions.
+- Queues opaque envelopes per recipient and drains them on pickup.
+- Reports remaining one-time pre-keys and pending message count per username.
 
 ## What this server does not do (yet)
 
-- Authenticate registrants (no signature verification on `/register`).
-- Persist anything (in-memory store only).
-- Queue or deliver messages.
-- Push events to listeners over WebSocket.
+- Authenticate registrants (no signature verification on `/register` or `/messages`).
+- Persist anything (in-memory store only — restarting loses state).
+- Push events to listeners over WebSocket (clients poll `/messages/pending/{username}`).
 - Rate-limit or quota anything.
-
-These are the next pieces in the Fase 1 plan.
 
 ## API
 
@@ -31,8 +28,8 @@ These are the next pieces in the Fase 1 plan.
 | `POST` | `/register` | OK |
 | `GET` | `/bundle/{username}` | OK (consumes one OPK) |
 | `GET` | `/bundle/{username}/stats` | OK |
-| `POST` | `/messages` | 501 stub |
-| `GET` | `/messages/pending/{username}` | 501 stub |
+| `POST` | `/messages` | OK (queues opaque envelope for recipient) |
+| `GET` | `/messages/pending/{username}` | OK (drains the queue) |
 
 The wire format for `RegisterBundle` matches the response shape of CommOs's `GET /api/identity/bundle`. A client publishes what it already computed without reshaping.
 
