@@ -1,6 +1,6 @@
 [project]
 name = "comm-os-relay"
-version = "0.3.0"
+version = "0.4.0"
 description = "Thin relay server for CommOs. Stores ciphertext only; cannot read content."
 requires-python = ">=3.12"
 dependencies = [
@@ -8,6 +8,7 @@ dependencies = [
     "pydantic>=2.7",
     "uvicorn[standard]>=0.30",
     "pynacl>=1.5",
+    "sqlmodel>=0.0.22",
 ]
 
 [project.optional-dependencies]

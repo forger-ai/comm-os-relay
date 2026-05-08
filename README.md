@@ -4,22 +4,27 @@ Thin relay server for [CommOs](../workspace/apps/comm-os). Stores bundles and ci
 
 ## Status
 
-In-memory v0.3.0. Bundle publication, lookup, and message queueing are implemented in memory. Mutating endpoints are signed; persistence and rate limiting are still pending.
+Persistent v0.4.0. Bundle publication, lookup, message queueing, and replay protection all live in a SQLite database under `data/relay.sqlite`. Mutating endpoints are signed.
 
 ## What this server does
 
 - Holds a registry of `username -> bundle` so a client can find another user's keys.
 - Consumes one one-time pre-key per `GET /bundle/{username}` and returns it alongside the rest of the bundle.
-- Queues opaque envelopes per recipient and drains them on pickup.
+- Queues opaque envelopes per recipient and drains them on pickup; surviving messages outlive process restarts.
 - Reports remaining one-time pre-keys and pending message count per username.
 - Authenticates `POST /register`, `POST /messages`, and `GET /messages/pending/{username}` with Ed25519 signatures bound to the registered username (see Authentication below).
+- Persists replay nonces with a sliding window (10 min) so replay protection survives restarts too.
+
+## Storage
+
+The relay uses SQLite by default (`data/relay.sqlite`). Override with `RELAY_DATABASE_URL` to point to a different file or a different SQLAlchemy backend. Tables are auto-created on startup. WAL is enabled.
 
 ## What this server does not do (yet)
 
-- Persist anything (in-memory store only — restarting loses state).
 - Push events to listeners over WebSocket (clients poll `/messages/pending/{username}`).
 - Rate-limit or quota anything (e.g., bundle reads can be abused to drain OPKs).
 - Rotate or revoke a registered signing key.
+- Garbage-collect long-consumed one-time pre-keys.
 
 ## Authentication
 

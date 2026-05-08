@@ -4,8 +4,9 @@ import json
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 
-from relay.auth import ReplayCache, verify_request
-from relay.store import BundleStore, MessageQueue
+from relay.auth import REPLAY_WINDOW_SECONDS, verify_request
+from relay.db import init_db
+from relay.store import BundleStore, MessageQueue, ReplayCache
 from relay.wire import (
     MAX_ENVELOPE_BYTES,
     FetchedBundle,
@@ -16,7 +17,7 @@ from relay.wire import (
 
 app = FastAPI(
     title="CommOs Relay",
-    version="0.3.0",
+    version="0.4.0",
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
@@ -24,7 +25,12 @@ app = FastAPI(
 
 bundle_store = BundleStore()
 message_queue = MessageQueue()
-replay_cache = ReplayCache()
+replay_cache = ReplayCache(window_seconds=REPLAY_WINDOW_SECONDS)
+
+
+@app.on_event("startup")
+def _on_startup() -> None:
+    init_db()
 
 
 async def _resolve_signing_pubkey(username: str) -> bytes | None:

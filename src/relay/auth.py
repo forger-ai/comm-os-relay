@@ -16,8 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from threading import Lock
-from typing import Awaitable, Callable, Optional
+from typing import Awaitable, Callable, Optional, Protocol
 
 from fastapi import HTTPException, Request, status
 from nacl.exceptions import BadSignatureError
@@ -32,25 +31,10 @@ HEADER_TIMESTAMP = "X-CommOs-Timestamp"
 HEADER_NONCE = "X-CommOs-Nonce"
 
 
-class ReplayCache:
-    """Tracks nonces seen within the replay window."""
+class ReplayCacheLike(Protocol):
+    """Protocol for any backend that implements replay protection."""
 
-    def __init__(self) -> None:
-        self._seen: dict[str, float] = {}
-        self._lock = Lock()
-
-    def remember(self, nonce: str, timestamp: float) -> bool:
-        with self._lock:
-            now = time.time()
-            self._seen = {
-                n: t
-                for n, t in self._seen.items()
-                if t > now - REPLAY_WINDOW_SECONDS
-            }
-            if nonce in self._seen:
-                return False
-            self._seen[nonce] = timestamp
-            return True
+    def remember(self, nonce: str, timestamp: float) -> bool: ...
 
 
 def _canonical_signing_input(
@@ -84,7 +68,7 @@ def _read_headers(request: Request) -> tuple[str, str, str, str]:
 async def verify_request(
     request: Request,
     *,
-    replay_cache: ReplayCache,
+    replay_cache: ReplayCacheLike,
     resolve_signing_pubkey: Callable[[str], Awaitable[Optional[bytes]]],
     expected_signing_pubkey: Optional[bytes] = None,
 ) -> str:

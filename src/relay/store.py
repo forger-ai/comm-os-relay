@@ -1,84 +1,203 @@
-"""In-memory storage for the relay skeleton.
+"""Persistent storage for the relay.
 
-Replaceable with a persistent store (Postgres, Cloudflare D1, etc.) without
-changing callers. The skeleton holds bundles and pending messages keyed by
-username.
+Backed by SQLite via SQLModel. The class APIs are the same as the previous
+in-memory skeleton; the implementations now survive process restarts.
 """
 
 from __future__ import annotations
 
-from collections import deque
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from threading import Lock
+import json
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from relay.wire import PendingMessage, PreKeyPublic, QueueMessage, RegisterBundle
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session, delete, select
+
+from relay.db import engine
+from relay.db_models import (
+    ReplayNonce,
+    StoredBundle,
+    StoredOneTimePreKey,
+    StoredPendingMessage,
+)
+from relay.wire import (
+    PendingMessage,
+    PreKeyPublic,
+    QueueMessage,
+    RegisterBundle,
+    SignedPreKeyPublic,
+)
 
 
 @dataclass
-class StoredBundle:
+class StoredBundleView:
     bundle: RegisterBundle
-    one_time_prekeys: deque[PreKeyPublic] = field(default_factory=deque)
+
+
+def _serialize_bundle(stored: StoredBundle) -> RegisterBundle:
+    return RegisterBundle(
+        username=stored.username,
+        display_name=stored.display_name,
+        registration_id=stored.registration_id,
+        identity_public_key=stored.identity_public_key,
+        signing_public_key=stored.signing_public_key,
+        signed_prekey=SignedPreKeyPublic(
+            key_id=stored.signed_prekey_key_id,
+            public_key=stored.signed_prekey_public_key,
+            signature=stored.signed_prekey_signature,
+        ),
+        one_time_prekeys=[],
+    )
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class BundleStore:
-    """Thread-safe registry of bundles and unconsumed one-time pre-keys."""
-
-    def __init__(self) -> None:
-        self._bundles: dict[str, StoredBundle] = {}
-        self._lock = Lock()
+    """Bundles + unconsumed one-time pre-keys, persisted in SQLite."""
 
     def upsert(self, bundle: RegisterBundle) -> None:
-        with self._lock:
-            self._bundles[bundle.username] = StoredBundle(
-                bundle=bundle,
-                one_time_prekeys=deque(bundle.one_time_prekeys),
-            )
+        with Session(engine) as session:
+            existing = session.get(StoredBundle, bundle.username)
+            now = _utcnow()
+            if existing is None:
+                session.add(
+                    StoredBundle(
+                        username=bundle.username,
+                        display_name=bundle.display_name,
+                        registration_id=bundle.registration_id,
+                        identity_public_key=bundle.identity_public_key,
+                        signing_public_key=bundle.signing_public_key,
+                        signed_prekey_key_id=bundle.signed_prekey.key_id,
+                        signed_prekey_public_key=bundle.signed_prekey.public_key,
+                        signed_prekey_signature=bundle.signed_prekey.signature,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            else:
+                existing.display_name = bundle.display_name
+                existing.registration_id = bundle.registration_id
+                existing.identity_public_key = bundle.identity_public_key
+                existing.signing_public_key = bundle.signing_public_key
+                existing.signed_prekey_key_id = bundle.signed_prekey.key_id
+                existing.signed_prekey_public_key = bundle.signed_prekey.public_key
+                existing.signed_prekey_signature = bundle.signed_prekey.signature
+                existing.updated_at = now
+                session.add(existing)
 
-    def get(self, username: str) -> Optional[StoredBundle]:
-        with self._lock:
-            return self._bundles.get(username)
+            for opk in bundle.one_time_prekeys:
+                try:
+                    session.add(
+                        StoredOneTimePreKey(
+                            username=bundle.username,
+                            key_id=opk.key_id,
+                            public_key=opk.public_key,
+                        )
+                    )
+                    session.commit()
+                except IntegrityError:
+                    session.rollback()
+                    # Same (username, key_id) was already accepted earlier;
+                    # accept idempotency on bundle refresh.
+            session.commit()
+
+    def get(self, username: str) -> Optional[StoredBundleView]:
+        with Session(engine) as session:
+            row = session.get(StoredBundle, username)
+            if row is None:
+                return None
+            return StoredBundleView(bundle=_serialize_bundle(row))
 
     def consume_one_time_prekey(self, username: str) -> Optional[PreKeyPublic]:
-        with self._lock:
-            stored = self._bundles.get(username)
-            if stored is None or not stored.one_time_prekeys:
+        with Session(engine) as session:
+            row = session.exec(
+                select(StoredOneTimePreKey)
+                .where(StoredOneTimePreKey.username == username)
+                .where(StoredOneTimePreKey.consumed.is_(False))  # type: ignore[union-attr]
+                .order_by(StoredOneTimePreKey.id.asc())
+                .limit(1)
+            ).first()
+            if row is None:
                 return None
-            return stored.one_time_prekeys.popleft()
+            row.consumed = True
+            session.add(row)
+            session.commit()
+            return PreKeyPublic(key_id=row.key_id, public_key=row.public_key)
 
     def remaining_one_time_prekeys(self, username: str) -> int:
-        with self._lock:
-            stored = self._bundles.get(username)
-            return len(stored.one_time_prekeys) if stored else 0
+        with Session(engine) as session:
+            rows = session.exec(
+                select(StoredOneTimePreKey)
+                .where(StoredOneTimePreKey.username == username)
+                .where(StoredOneTimePreKey.consumed.is_(False))  # type: ignore[union-attr]
+            ).all()
+            return len(rows)
 
 
 class MessageQueue:
-    """Per-recipient FIFO queue of opaque envelopes."""
-
-    def __init__(self) -> None:
-        self._queues: dict[str, deque[PendingMessage]] = {}
-        self._lock = Lock()
+    """Per-recipient FIFO queue of opaque envelopes, persisted in SQLite."""
 
     def enqueue(self, message: QueueMessage) -> None:
-        pending = PendingMessage(
-            from_username=message.from_username,
-            received_at=datetime.now(timezone.utc),
-            envelope=message.envelope,
-        )
-        with self._lock:
-            self._queues.setdefault(message.to_username, deque()).append(pending)
+        with Session(engine) as session:
+            session.add(
+                StoredPendingMessage(
+                    to_username=message.to_username,
+                    from_username=message.from_username,
+                    envelope_json=json.dumps(message.envelope),
+                )
+            )
+            session.commit()
 
     def drain(self, username: str) -> list[PendingMessage]:
-        with self._lock:
-            queue = self._queues.get(username)
-            if not queue:
-                return []
-            messages = list(queue)
-            queue.clear()
-            return messages
+        with Session(engine) as session:
+            rows = session.exec(
+                select(StoredPendingMessage)
+                .where(StoredPendingMessage.to_username == username)
+                .order_by(StoredPendingMessage.id.asc())
+            ).all()
+            captured = [
+                PendingMessage(
+                    from_username=r.from_username,
+                    received_at=r.received_at,
+                    envelope=json.loads(r.envelope_json),
+                )
+                for r in rows
+            ]
+            for r in rows:
+                session.delete(r)
+            session.commit()
+            return captured
 
     def pending_count(self, username: str) -> int:
-        with self._lock:
-            queue = self._queues.get(username)
-            return len(queue) if queue else 0
+        with Session(engine) as session:
+            rows = session.exec(
+                select(StoredPendingMessage).where(
+                    StoredPendingMessage.to_username == username
+                )
+            ).all()
+            return len(rows)
+
+
+class ReplayCache:
+    """SQLite-backed nonce cache with sliding eviction."""
+
+    def __init__(self, window_seconds: int) -> None:
+        self._window_seconds = window_seconds
+
+    def remember(self, nonce: str, timestamp: float) -> bool:
+        cutoff = _utcnow() - timedelta(seconds=self._window_seconds)
+        seen_at = datetime.fromtimestamp(time.time(), tz=timezone.utc)
+        with Session(engine) as session:
+            session.exec(delete(ReplayNonce).where(ReplayNonce.seen_at < cutoff))
+            session.commit()
+            try:
+                session.add(ReplayNonce(nonce=nonce, seen_at=seen_at))
+                session.commit()
+                return True
+            except IntegrityError:
+                session.rollback()
+                return False
