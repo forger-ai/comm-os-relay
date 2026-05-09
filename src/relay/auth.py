@@ -99,21 +99,46 @@ def _read_headers(request: Request) -> tuple[str, int, str, str, str]:
     return username, device_id, signature, timestamp, nonce
 
 
-async def verify_request(
-    request: Request,
+async def verify_canonical(
     *,
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    body: bytes,
     replay_cache: ReplayCacheLike,
     resolve_signing_pubkey: Callable[[str, int], Awaitable[Optional[bytes]]],
     expected_signing_pubkey: Optional[bytes] = None,
 ) -> AuthenticatedSender:
-    """Verify the signature on `request` and return the asserting sender."""
-    (
-        username,
-        device_id,
-        signature_hex,
-        timestamp_str,
-        nonce,
-    ) = _read_headers(request)
+    """Backend-agnostic verifier shared by HTTP and WebSocket handshakes.
+
+    Takes the canonical signing inputs (method, path, headers, body)
+    explicitly so callers that don't have a `Request` (e.g. a Starlette
+    `WebSocket` accept handler) can authenticate the same way as REST.
+    """
+    username = _header_lookup(headers, HEADER_USERNAME)
+    signature_hex = _header_lookup(headers, HEADER_SIGNATURE)
+    timestamp_str = _header_lookup(headers, HEADER_TIMESTAMP)
+    nonce = _header_lookup(headers, HEADER_NONCE)
+    raw_device = _header_lookup(headers, HEADER_DEVICE_ID) or str(
+        DEFAULT_DEVICE_ID
+    )
+    if not username or not signature_hex or not timestamp_str or not nonce:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="missing_auth_headers",
+        )
+    try:
+        device_id = int(raw_device)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid_device_id",
+        ) from error
+    if device_id < 1 or device_id > 255:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="device_id_out_of_range",
+        )
 
     try:
         timestamp = int(timestamp_str)
@@ -154,13 +179,12 @@ async def verify_request(
                 detail="unknown_username_or_device",
             )
 
-    body_bytes = await request.body()
     canonical = _canonical_signing_input(
-        method=request.method,
-        path=request.url.path,
+        method=method,
+        path=path,
         timestamp=timestamp_str,
         nonce=nonce,
-        body=body_bytes,
+        body=body,
     )
 
     try:
@@ -172,3 +196,38 @@ async def verify_request(
         ) from error
 
     return AuthenticatedSender(username=username, device_id=device_id)
+
+
+def _header_lookup(headers: dict[str, str], name: str) -> Optional[str]:
+    """Case-insensitive lookup against a plain str→str header dict."""
+    if name in headers:
+        return headers[name]
+    lower = name.lower()
+    if lower in headers:
+        return headers[lower]
+    for key, value in headers.items():
+        if key.lower() == lower:
+            return value
+    return None
+
+
+async def verify_request(
+    request: Request,
+    *,
+    replay_cache: ReplayCacheLike,
+    resolve_signing_pubkey: Callable[[str, int], Awaitable[Optional[bytes]]],
+    expected_signing_pubkey: Optional[bytes] = None,
+) -> AuthenticatedSender:
+    """Verify the signature on `request` and return the asserting sender."""
+    body_bytes = await request.body()
+    return await verify_canonical(
+        method=request.method,
+        path=request.url.path,
+        headers=dict(request.headers),
+        body=body_bytes,
+        replay_cache=replay_cache,
+        resolve_signing_pubkey=resolve_signing_pubkey,
+        expected_signing_pubkey=expected_signing_pubkey,
+    )
+
+

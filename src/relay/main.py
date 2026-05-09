@@ -1,17 +1,29 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    HTTPException,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 
 from relay.auth import (
     DEFAULT_DEVICE_ID,
     REPLAY_WINDOW_SECONDS,
     AuthenticatedSender,
+    verify_canonical,
     verify_request,
 )
 from relay.db import _DEFAULT_DB_PATH, init_db
+from relay.push import ConnectionRegistry
 from relay.rate_limit import rate_limit_bundle_read
 from relay.store import BlobStore, BundleStore, MessageQueue, ReplayCache
 from relay.wire import (
@@ -25,9 +37,11 @@ from relay.wire import (
     RegisterBundle,
 )
 
+log = logging.getLogger(__name__)
+
 app = FastAPI(
     title="CommOs Relay",
-    version="0.7.1",
+    version="0.8.0",
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
@@ -37,6 +51,7 @@ bundle_store = BundleStore()
 message_queue = MessageQueue()
 replay_cache = ReplayCache(window_seconds=REPLAY_WINDOW_SECONDS)
 blob_store = BlobStore(_DEFAULT_DB_PATH.parent / "blobs")
+push_registry = ConnectionRegistry()
 
 
 @app.on_event("startup")
@@ -226,6 +241,16 @@ async def queue_message(
         )
     message_queue.enqueue(message)
 
+    # Best-effort push to any open WebSocket connection for the
+    # recipient. Receivers without a live socket fall back to polling
+    # `/messages/pending/{username}` — the queued StoredPendingMessage
+    # is the source of truth either way.
+    await push_registry.notify(
+        message.to_username,
+        message.to_device_id,
+        {"type": "new_pending"},
+    )
+
 
 @app.get("/messages/pending/{username}", response_model=PendingMessagesResponse)
 async def fetch_pending(
@@ -289,3 +314,62 @@ async def download_blob(
         content=view.payload,
         media_type="application/octet-stream",
     )
+
+
+# ── Real-time push channel ──────────────────────────────────────────────────
+
+
+@app.websocket("/ws")
+async def push_socket(websocket: WebSocket) -> None:
+    """Long-lived push channel for a single device.
+
+    The handshake is signed with the same `X-CommOs-*` headers as REST
+    requests (canonical input is `GET /ws` with empty body). On a
+    successful handshake the connection is registered against
+    `(username, device_id)`; the relay then pushes
+    `{"type": "new_pending"}` whenever a new envelope is enqueued for
+    that exact device.
+
+    Clients are not expected to send anything on the WS — but we drain
+    any incoming text/binary frames as a no-op so the connection stays
+    live and the framework's keep-alive ping/pong works as expected.
+    """
+    headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in websocket.headers.raw}
+
+    try:
+        asserted = await verify_canonical(
+            method="GET",
+            path=websocket.url.path,
+            headers=headers,
+            body=b"",
+            replay_cache=replay_cache,
+            resolve_signing_pubkey=_resolve_signing_pubkey,
+        )
+    except HTTPException as error:
+        await websocket.close(code=4401, reason=str(error.detail))
+        return
+
+    if bundle_store.get(asserted.username, asserted.device_id) is None:
+        await websocket.close(code=4404, reason="bundle_not_found")
+        return
+
+    await websocket.accept()
+    await push_registry.register(asserted.username, asserted.device_id, websocket)
+    try:
+        while True:
+            # We discard incoming frames; the connection exists purely
+            # so the relay can push outbound `new_pending` notifications.
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    except Exception as error:  # noqa: BLE001 — defensive
+        log.debug(
+            "ws session ended for %s:%s with %s",
+            asserted.username,
+            asserted.device_id,
+            error,
+        )
+    finally:
+        await push_registry.unregister(
+            asserted.username, asserted.device_id, websocket
+        )
