@@ -4,7 +4,7 @@ Thin relay server for [CommOs](../workspace/apps/comm-os). Stores bundles and ci
 
 ## Status
 
-Persistent v0.5.1. Bundle publication, lookup, message queueing, and replay protection live in a SQLite database under `data/relay.sqlite`. Mutating endpoints are signed. Bundle reads are rate-limited per IP (token bucket, capacity 30, refill 30 / minute). Backed by a 20-case pytest suite covering auth, rebinding, OPK consumption, FIFO drain, rate limiting, and replay protection.
+Persistent v0.6.0. Bundle publication, lookup, message queueing, replay protection, and opaque ciphertext blobs all live in a SQLite database under `data/relay.sqlite` (blob payloads spill to `data/blobs/{blob_id}` on disk). Mutating endpoints are signed. Bundle reads are rate-limited per IP. Backed by a 26-case pytest suite covering auth, rebinding, OPK consumption, FIFO drain, rate limiting, replay protection, and blob upload + download.
 
 ## What this server does
 
@@ -60,6 +60,8 @@ For `POST /messages` the asserting username must equal the `from_username` field
 | `GET` | `/bundle/{username}/stats` | no | Reports remaining OPKs and pending messages. |
 | `POST` | `/messages` | yes (must match `from_username`) | Queues an opaque envelope. |
 | `GET` | `/messages/pending/{username}` | yes (must match path) | Drains the queue. |
+| `POST` | `/blob` | yes | Uploads an opaque ciphertext (max 50 MB) and returns a blob id. |
+| `GET` | `/blob/{blob_id}` | yes | Returns the ciphertext bytes for the blob id. |
 
 The wire format for `RegisterBundle` matches the response shape of CommOs's `GET /api/identity/bundle`. A client publishes what it already computed without reshaping.
 

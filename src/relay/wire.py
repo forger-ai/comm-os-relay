@@ -19,6 +19,7 @@ HEX32 = r"^[0-9a-f]{64}$"
 HEX64 = r"^[0-9a-f]{128}$"
 MAX_OPK_PER_BUNDLE = 1000
 MAX_ENVELOPE_BYTES = 64 * 1024
+MAX_BLOB_BYTES = 50 * 1024 * 1024
 
 
 class SignedPreKeyPublic(BaseModel):
@@ -71,3 +72,8 @@ class PendingMessage(BaseModel):
 
 class PendingMessagesResponse(BaseModel):
     messages: list[PendingMessage]
+
+
+class BlobUploadResponse(BaseModel):
+    blob_id: str
+    size: int

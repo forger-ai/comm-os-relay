@@ -52,3 +52,17 @@ class StoredPendingMessage(SQLModel, table=True):
 class ReplayNonce(SQLModel, table=True):
     nonce: str = Field(primary_key=True)
     seen_at: datetime = Field(default_factory=_utcnow, index=True)
+
+
+class StoredBlob(SQLModel, table=True):
+    """Metadata for opaque ciphertext blobs uploaded by clients.
+
+    The actual bytes live on disk under `data/blobs/{id}` to avoid
+    bloating the SQLite file with multi-megabyte payloads.
+    """
+
+    id: str = Field(primary_key=True)
+    owner_username: str = Field(index=True)
+    size: int
+    created_at: datetime = Field(default_factory=_utcnow, index=True)
+    last_accessed_at: datetime = Field(default_factory=_utcnow, index=True)

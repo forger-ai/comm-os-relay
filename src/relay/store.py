@@ -15,9 +15,13 @@ from typing import Optional
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, delete, select
 
+from pathlib import Path
+import secrets
+
 from relay.db import engine
 from relay.db_models import (
     ReplayNonce,
+    StoredBlob,
     StoredBundle,
     StoredOneTimePreKey,
     StoredPendingMessage,
@@ -201,3 +205,46 @@ class ReplayCache:
             except IntegrityError:
                 session.rollback()
                 return False
+
+
+@dataclass
+class StoredBlobView:
+    blob: StoredBlob
+    payload: bytes
+
+
+class BlobStore:
+    """Filesystem + DB store for opaque ciphertext blobs."""
+
+    def __init__(self, blobs_dir: Path) -> None:
+        self._dir = blobs_dir
+        self._dir.mkdir(parents=True, exist_ok=True)
+
+    def put(self, owner_username: str, payload: bytes) -> StoredBlob:
+        blob_id = secrets.token_hex(16)
+        path = self._dir / blob_id
+        path.write_bytes(payload)
+        record = StoredBlob(
+            id=blob_id,
+            owner_username=owner_username,
+            size=len(payload),
+        )
+        with Session(engine) as session:
+            session.add(record)
+            session.commit()
+            session.refresh(record)
+        return record
+
+    def get(self, blob_id: str) -> Optional[StoredBlobView]:
+        with Session(engine) as session:
+            row = session.get(StoredBlob, blob_id)
+            if row is None:
+                return None
+            row.last_accessed_at = _utcnow()
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+            path = self._dir / blob_id
+            if not path.exists():
+                return None
+            return StoredBlobView(blob=row, payload=path.read_bytes())

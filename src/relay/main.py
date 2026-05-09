@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 
 from relay.auth import REPLAY_WINDOW_SECONDS, verify_request
-from relay.db import init_db
+from relay.db import _DEFAULT_DB_PATH, init_db
 from relay.rate_limit import rate_limit_bundle_read
-from relay.store import BundleStore, MessageQueue, ReplayCache
+from relay.store import BlobStore, BundleStore, MessageQueue, ReplayCache
 from relay.wire import (
+    MAX_BLOB_BYTES,
     MAX_ENVELOPE_BYTES,
+    BlobUploadResponse,
     FetchedBundle,
     PendingMessagesResponse,
     QueueMessage,
@@ -18,7 +21,7 @@ from relay.wire import (
 
 app = FastAPI(
     title="CommOs Relay",
-    version="0.5.1",
+    version="0.6.0",
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
@@ -27,6 +30,7 @@ app = FastAPI(
 bundle_store = BundleStore()
 message_queue = MessageQueue()
 replay_cache = ReplayCache(window_seconds=REPLAY_WINDOW_SECONDS)
+blob_store = BlobStore(_DEFAULT_DB_PATH.parent / "blobs")
 
 
 @app.on_event("startup")
@@ -163,3 +167,47 @@ async def fetch_pending(
             detail="bundle_not_found",
         )
     return PendingMessagesResponse(messages=message_queue.drain(username))
+
+
+# ── Encrypted blob storage ──────────────────────────────────────────────────
+
+
+@app.post(
+    "/blob",
+    response_model=BlobUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_blob(
+    request: Request,
+    asserted_username: str = Depends(authenticate),
+) -> BlobUploadResponse:
+    payload = await request.body()
+    if not payload:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="empty_blob",
+        )
+    if len(payload) > MAX_BLOB_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="blob_too_large",
+        )
+    record = blob_store.put(asserted_username, payload)
+    return BlobUploadResponse(blob_id=record.id, size=record.size)
+
+
+@app.get("/blob/{blob_id}")
+async def download_blob(
+    blob_id: str,
+    asserted_username: str = Depends(authenticate),
+) -> Response:
+    view = blob_store.get(blob_id)
+    if view is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="blob_not_found",
+        )
+    return Response(
+        content=view.payload,
+        media_type="application/octet-stream",
+    )
