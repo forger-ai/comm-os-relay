@@ -27,7 +27,7 @@ from relay.wire import (
 
 app = FastAPI(
     title="CommOs Relay",
-    version="0.7.0",
+    version="0.7.1",
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
@@ -106,6 +106,21 @@ async def register(bundle: RegisterBundle, request: Request) -> None:
             status_code=status.HTTP_409_CONFLICT,
             detail="device_already_bound_to_different_key",
         )
+
+    # Multi-device security gate: every device under a single username
+    # must share the same Ed25519 signing key. This is what makes a
+    # device_id a routing label rather than a forgery vector — without
+    # this check Eve could register `alice@99` with her own key and
+    # peers calling `/bundles/alice` would happily encrypt to her.
+    siblings = bundle_store.list_devices(bundle.username)
+    for sibling in siblings:
+        if sibling.bundle.device_id == bundle.device_id:
+            continue
+        if sibling.bundle.signing_public_key != bundle.signing_public_key:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="username_signing_key_mismatch",
+            )
 
     bundle_store.upsert(bundle)
 

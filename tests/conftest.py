@@ -72,6 +72,22 @@ def make_signer_keys() -> SignerKeys:
     )
 
 
+def make_sibling_device(primary: SignerKeys) -> SignerKeys:
+    """Mint a sibling-device bundle for the same identity.
+
+    Multi-device CommOs shares the BIP39 seed across machines, so the
+    Ed25519 signing key — derived from the seed — is identical on every
+    device. Other key material (identity X25519, signed pre-key, OPK)
+    is generated fresh per device (random; not derived).
+    """
+    return SignerKeys(
+        signing=primary.signing,
+        identity_priv=PrivateKey.generate(),
+        spk_priv=PrivateKey.generate(),
+        opk_priv=PrivateKey.generate(),
+    )
+
+
 def build_bundle_payload(
     username: str,
     keys: SignerKeys,

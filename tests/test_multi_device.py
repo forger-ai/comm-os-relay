@@ -10,7 +10,13 @@ from __future__ import annotations
 
 import json
 
-from .conftest import make_signer_keys, register, sign_headers
+from .conftest import (
+    build_bundle_payload,
+    make_sibling_device,
+    make_signer_keys,
+    register,
+    sign_headers,
+)
 
 
 def _post_message(
@@ -58,7 +64,7 @@ def _pull(client, *, signer_keys, username: str, device_id: int):
 def test_two_devices_same_user_register_independently(client):
     """Each device of the same user has its own bundle and OPK pool."""
     alice_d1 = make_signer_keys()
-    alice_d2 = make_signer_keys()
+    alice_d2 = make_sibling_device(alice_d1)
     register(
         client,
         alice_d1,
@@ -80,16 +86,17 @@ def test_two_devices_same_user_register_independently(client):
     assert primary["signing_public_key"] == alice_d1.signing_public_hex
     assert primary["one_time_prekey"]["key_id"] == 11
 
-    # ?device_id=2 returns the second device.
+    # ?device_id=2 returns the second device. Sibling devices share the
+    # signing key (same BIP39 seed) but have distinct OPK pools.
     secondary = client.get("/bundle/alice_t?device_id=2").json()
     assert secondary["device_id"] == 2
-    assert secondary["signing_public_key"] == alice_d2.signing_public_hex
+    assert secondary["signing_public_key"] == alice_d1.signing_public_hex
     assert secondary["one_time_prekey"]["key_id"] == 21
 
 
 def test_bundles_endpoint_lists_all_devices(client):
     alice_d1 = make_signer_keys()
-    alice_d2 = make_signer_keys()
+    alice_d2 = make_sibling_device(alice_d1)
     register(client, alice_d1, "alice_t", device_id=1)
     register(client, alice_d2, "alice_t", device_id=2)
 
@@ -100,8 +107,9 @@ def test_bundles_endpoint_lists_all_devices(client):
     devices = sorted(b["device_id"] for b in body["bundles"])
     assert devices == [1, 2]
     by_device = {b["device_id"]: b for b in body["bundles"]}
+    # Both sibling devices share the same signing pubkey (same seed).
     assert by_device[1]["signing_public_key"] == alice_d1.signing_public_hex
-    assert by_device[2]["signing_public_key"] == alice_d2.signing_public_hex
+    assert by_device[2]["signing_public_key"] == alice_d1.signing_public_hex
 
 
 def test_bundles_endpoint_404_for_unknown_user(client):
@@ -112,7 +120,7 @@ def test_bundles_endpoint_404_for_unknown_user(client):
 def test_message_addressed_to_device_id_only_drains_for_that_device(client):
     """Messages to alice_t:1 must not appear in alice_t:2's queue."""
     alice_d1 = make_signer_keys()
-    alice_d2 = make_signer_keys()
+    alice_d2 = make_sibling_device(alice_d1)
     bob = make_signer_keys()
     register(client, alice_d1, "alice_t", device_id=1)
     register(client, alice_d2, "alice_t", device_id=2)
@@ -233,7 +241,7 @@ def test_register_rejects_device_id_mismatch_between_header_and_body(client):
 def test_pull_only_drains_authenticating_devices_queue(client):
     """A device cannot pull another device's pending queue, even on its own user."""
     alice_d1 = make_signer_keys()
-    alice_d2 = make_signer_keys()
+    alice_d2 = make_sibling_device(alice_d1)
     bob = make_signer_keys()
     register(client, alice_d1, "alice_t", device_id=1)
     register(client, alice_d2, "alice_t", device_id=2)
@@ -266,10 +274,60 @@ def test_pull_only_drains_authenticating_devices_queue(client):
     assert [m["envelope"] for m in drain_d2.json()["messages"]] == [{"to": "d2"}]
 
 
+def test_register_second_device_with_same_signing_key_succeeds(client):
+    """Linking a second device under the same identity is the supported path.
+
+    Both devices share the same signing pubkey because the user shares
+    the BIP39 seed across machines. The relay accepts because the key
+    matches what's already on file for that username.
+    """
+    alice = make_signer_keys()
+    register(client, alice, "alice_t", device_id=1)
+    register(client, alice, "alice_t", device_id=2)
+
+    devices = client.get("/bundles/alice_t").json()["bundles"]
+    pubkeys = {b["signing_public_key"] for b in devices}
+    assert pubkeys == {alice.signing_public_hex}
+    assert sorted(b["device_id"] for b in devices) == [1, 2]
+
+
+def test_register_second_device_with_different_key_rejected(client):
+    """An attacker cannot claim a new device_id under a victim's username.
+
+    Eve learns alice's username and tries to register alice@2 with her
+    own signing key. Without this gate her bundle would appear in
+    `/bundles/alice_t` and peers might encrypt to it.
+    """
+    alice = make_signer_keys()
+    eve = make_signer_keys()
+    register(client, alice, "alice_t", device_id=1)
+    payload = build_bundle_payload("alice_t", eve, device_id=2)
+    body = _json_bytes_inline(payload)
+    headers = sign_headers(
+        method="POST",
+        path="/register",
+        body=body,
+        signing_key=eve.signing,
+        username="alice_t",
+        device_id=2,
+    )
+    headers["Content-Type"] = "application/json"
+    response = client.post("/register", content=body, headers=headers)
+    assert response.status_code == 409
+    assert response.json()["detail"] == "username_signing_key_mismatch"
+
+
+def _json_bytes_inline(payload):
+    """Local clone of conftest._json_bytes for use inside this module."""
+    import json as _json
+
+    return _json.dumps(payload).encode("utf-8")
+
+
 def test_stats_default_to_device_one_when_unspecified(client):
     """/bundle/{u}/stats without ?device_id reports device 1's pool."""
     alice_d1 = make_signer_keys()
-    alice_d2 = make_signer_keys()
+    alice_d2 = make_sibling_device(alice_d1)
     register(
         client,
         alice_d1,
