@@ -27,6 +27,7 @@ from relay.db_models import (
     StoredPendingMessage,
 )
 from relay.wire import (
+    DEFAULT_DEVICE_ID,
     PendingMessage,
     PreKeyPublic,
     QueueMessage,
@@ -43,6 +44,7 @@ class StoredBundleView:
 def _serialize_bundle(stored: StoredBundle) -> RegisterBundle:
     return RegisterBundle(
         username=stored.username,
+        device_id=stored.device_id,
         display_name=stored.display_name,
         registration_id=stored.registration_id,
         identity_public_key=stored.identity_public_key,
@@ -61,16 +63,25 @@ def _utcnow() -> datetime:
 
 
 class BundleStore:
-    """Bundles + unconsumed one-time pre-keys, persisted in SQLite."""
+    """Bundles + unconsumed one-time pre-keys, persisted in SQLite.
+
+    All public methods are keyed by `(username, device_id)`; callers that
+    do not care about device addressing pass `device_id=DEFAULT_DEVICE_ID`.
+    """
 
     def upsert(self, bundle: RegisterBundle) -> None:
         with Session(engine) as session:
-            existing = session.get(StoredBundle, bundle.username)
+            existing = session.exec(
+                select(StoredBundle)
+                .where(StoredBundle.username == bundle.username)
+                .where(StoredBundle.device_id == bundle.device_id)
+            ).first()
             now = _utcnow()
             if existing is None:
                 session.add(
                     StoredBundle(
                         username=bundle.username,
+                        device_id=bundle.device_id,
                         display_name=bundle.display_name,
                         registration_id=bundle.registration_id,
                         identity_public_key=bundle.identity_public_key,
@@ -98,6 +109,7 @@ class BundleStore:
                     session.add(
                         StoredOneTimePreKey(
                             username=bundle.username,
+                            device_id=bundle.device_id,
                             key_id=opk.key_id,
                             public_key=opk.public_key,
                         )
@@ -105,22 +117,53 @@ class BundleStore:
                     session.commit()
                 except IntegrityError:
                     session.rollback()
-                    # Same (username, key_id) was already accepted earlier;
-                    # accept idempotency on bundle refresh.
+                    # Same (username, device_id, key_id) was already
+                    # accepted earlier; idempotent on bundle refresh.
             session.commit()
 
-    def get(self, username: str) -> Optional[StoredBundleView]:
+    def get(
+        self,
+        username: str,
+        device_id: int = DEFAULT_DEVICE_ID,
+    ) -> Optional[StoredBundleView]:
         with Session(engine) as session:
-            row = session.get(StoredBundle, username)
+            row = session.exec(
+                select(StoredBundle)
+                .where(StoredBundle.username == username)
+                .where(StoredBundle.device_id == device_id)
+            ).first()
             if row is None:
                 return None
             return StoredBundleView(bundle=_serialize_bundle(row))
 
-    def consume_one_time_prekey(self, username: str) -> Optional[PreKeyPublic]:
+    def list_devices(self, username: str) -> list[StoredBundleView]:
+        with Session(engine) as session:
+            rows = session.exec(
+                select(StoredBundle)
+                .where(StoredBundle.username == username)
+                .order_by(StoredBundle.device_id.asc())  # type: ignore[union-attr]
+            ).all()
+            return [StoredBundleView(bundle=_serialize_bundle(r)) for r in rows]
+
+    def has_any_device(self, username: str) -> bool:
+        with Session(engine) as session:
+            row = session.exec(
+                select(StoredBundle.device_id)
+                .where(StoredBundle.username == username)
+                .limit(1)
+            ).first()
+            return row is not None
+
+    def consume_one_time_prekey(
+        self,
+        username: str,
+        device_id: int = DEFAULT_DEVICE_ID,
+    ) -> Optional[PreKeyPublic]:
         with Session(engine) as session:
             row = session.exec(
                 select(StoredOneTimePreKey)
                 .where(StoredOneTimePreKey.username == username)
+                .where(StoredOneTimePreKey.device_id == device_id)
                 .where(StoredOneTimePreKey.consumed.is_(False))  # type: ignore[union-attr]
                 .order_by(StoredOneTimePreKey.id.asc())
                 .limit(1)
@@ -132,40 +175,53 @@ class BundleStore:
             session.commit()
             return PreKeyPublic(key_id=row.key_id, public_key=row.public_key)
 
-    def remaining_one_time_prekeys(self, username: str) -> int:
+    def remaining_one_time_prekeys(
+        self,
+        username: str,
+        device_id: int = DEFAULT_DEVICE_ID,
+    ) -> int:
         with Session(engine) as session:
             rows = session.exec(
                 select(StoredOneTimePreKey)
                 .where(StoredOneTimePreKey.username == username)
+                .where(StoredOneTimePreKey.device_id == device_id)
                 .where(StoredOneTimePreKey.consumed.is_(False))  # type: ignore[union-attr]
             ).all()
             return len(rows)
 
 
 class MessageQueue:
-    """Per-recipient FIFO queue of opaque envelopes, persisted in SQLite."""
+    """Per-device FIFO queue of opaque envelopes, persisted in SQLite."""
 
     def enqueue(self, message: QueueMessage) -> None:
         with Session(engine) as session:
             session.add(
                 StoredPendingMessage(
                     to_username=message.to_username,
+                    to_device_id=message.to_device_id,
                     from_username=message.from_username,
+                    from_device_id=message.from_device_id,
                     envelope_json=json.dumps(message.envelope),
                 )
             )
             session.commit()
 
-    def drain(self, username: str) -> list[PendingMessage]:
+    def drain(
+        self,
+        username: str,
+        device_id: int = DEFAULT_DEVICE_ID,
+    ) -> list[PendingMessage]:
         with Session(engine) as session:
             rows = session.exec(
                 select(StoredPendingMessage)
                 .where(StoredPendingMessage.to_username == username)
+                .where(StoredPendingMessage.to_device_id == device_id)
                 .order_by(StoredPendingMessage.id.asc())
             ).all()
             captured = [
                 PendingMessage(
                     from_username=r.from_username,
+                    from_device_id=r.from_device_id,
                     received_at=r.received_at,
                     envelope=json.loads(r.envelope_json),
                 )
@@ -176,12 +232,16 @@ class MessageQueue:
             session.commit()
             return captured
 
-    def pending_count(self, username: str) -> int:
+    def pending_count(
+        self,
+        username: str,
+        device_id: int = DEFAULT_DEVICE_ID,
+    ) -> int:
         with Session(engine) as session:
             rows = session.exec(
-                select(StoredPendingMessage).where(
-                    StoredPendingMessage.to_username == username
-                )
+                select(StoredPendingMessage)
+                .where(StoredPendingMessage.to_username == username)
+                .where(StoredPendingMessage.to_device_id == device_id)
             ).all()
             return len(rows)
 

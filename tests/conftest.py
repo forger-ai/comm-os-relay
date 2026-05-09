@@ -76,6 +76,7 @@ def build_bundle_payload(
     username: str,
     keys: SignerKeys,
     *,
+    device_id: int = 1,
     display_name: Optional[str] = None,
     registration_id: int = 1,
     one_time_prekeys: Optional[list[tuple[int, bytes]]] = None,
@@ -87,6 +88,7 @@ def build_bundle_payload(
 
     return {
         "username": username,
+        "device_id": device_id,
         "display_name": display_name or f"{username} display",
         "registration_id": registration_id,
         "identity_public_key": keys.identity_public_hex,
@@ -110,6 +112,7 @@ def sign_headers(
     body: bytes,
     signing_key: SigningKey,
     username: str,
+    device_id: int = 1,
     timestamp: Optional[int] = None,
     nonce: Optional[str] = None,
 ) -> dict[str, str]:
@@ -122,6 +125,7 @@ def sign_headers(
     sig = signing_key.sign(canonical).signature.hex()
     return {
         "X-CommOs-Username": username,
+        "X-CommOs-Device-Id": str(device_id),
         "X-CommOs-Signature": sig,
         "X-CommOs-Timestamp": ts,
         "X-CommOs-Nonce": nonce_hex,
@@ -133,10 +137,14 @@ def register(
     keys: SignerKeys,
     username: str = "alice_t",
     *,
+    device_id: int = 1,
     one_time_prekeys: Optional[list[tuple[int, bytes]]] = None,
 ) -> dict[str, Any]:
     payload = build_bundle_payload(
-        username, keys, one_time_prekeys=one_time_prekeys
+        username,
+        keys,
+        device_id=device_id,
+        one_time_prekeys=one_time_prekeys,
     )
     body = _json_bytes(payload)
     headers = sign_headers(
@@ -145,6 +153,7 @@ def register(
         body=body,
         signing_key=keys.signing,
         username=username,
+        device_id=device_id,
     )
     headers["Content-Type"] = "application/json"
     response = client.post("/register", content=body, headers=headers)

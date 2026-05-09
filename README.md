@@ -4,7 +4,7 @@ Thin relay server for [CommOs](../workspace/apps/comm-os). Stores bundles and ci
 
 ## Status
 
-Persistent v0.6.0. Bundle publication, lookup, message queueing, replay protection, and opaque ciphertext blobs all live in a SQLite database under `data/relay.sqlite` (blob payloads spill to `data/blobs/{blob_id}` on disk). Mutating endpoints are signed. Bundle reads are rate-limited per IP. Backed by a 26-case pytest suite covering auth, rebinding, OPK consumption, FIFO drain, rate limiting, replay protection, and blob upload + download.
+Persistent v0.7.0. Bundle publication, lookup, message queueing, replay protection, and opaque ciphertext blobs all live in a SQLite database under `data/relay.sqlite` (blob payloads spill to `data/blobs/{blob_id}` on disk). Mutating endpoints are signed. Bundle reads are rate-limited per IP. v0.7.0 introduces multi-device addressing: bundles are keyed on `(username, device_id)`, signed requests carry `X-CommOs-Device-Id`, and `GET /bundles/{username}` enumerates every registered device for fan-out callers. Backed by a 35-case pytest suite covering auth, rebinding, OPK consumption, FIFO drain, rate limiting, replay protection, blob upload + download, and per-device addressing.
 
 ## What this server does
 

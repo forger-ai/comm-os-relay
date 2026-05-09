@@ -20,6 +20,9 @@ HEX64 = r"^[0-9a-f]{128}$"
 MAX_OPK_PER_BUNDLE = 1000
 MAX_ENVELOPE_BYTES = 64 * 1024
 MAX_BLOB_BYTES = 50 * 1024 * 1024
+DEFAULT_DEVICE_ID = 1
+MIN_DEVICE_ID = 1
+MAX_DEVICE_ID = 255
 
 
 class SignedPreKeyPublic(BaseModel):
@@ -35,6 +38,7 @@ class PreKeyPublic(BaseModel):
 
 class RegisterBundle(BaseModel):
     username: str = Field(pattern=USERNAME_PATTERN)
+    device_id: int = Field(default=DEFAULT_DEVICE_ID, ge=MIN_DEVICE_ID, le=MAX_DEVICE_ID)
     display_name: str = Field(min_length=1, max_length=64)
     registration_id: int = Field(ge=0)
     identity_public_key: str = Field(pattern=HEX32)
@@ -45,6 +49,7 @@ class RegisterBundle(BaseModel):
 
 class FetchedBundle(BaseModel):
     username: str
+    device_id: int = DEFAULT_DEVICE_ID
     display_name: str
     registration_id: int
     identity_public_key: str
@@ -53,19 +58,31 @@ class FetchedBundle(BaseModel):
     one_time_prekey: Optional[PreKeyPublic] = None
 
 
+class FetchedBundleList(BaseModel):
+    """All registered devices for a username."""
+
+    username: str
+    bundles: list[FetchedBundle]
+
+
 class QueueMessage(BaseModel):
     """Envelope shipped from sender to relay for delivery to recipient.
 
     The relay treats `envelope` as opaque: it only stores and forwards.
+    `to_device_id` selects which of the recipient's devices receives this
+    envelope; clients fan out one QueueMessage per peer device.
     """
 
     from_username: str = Field(pattern=USERNAME_PATTERN)
+    from_device_id: int = Field(default=DEFAULT_DEVICE_ID, ge=MIN_DEVICE_ID, le=MAX_DEVICE_ID)
     to_username: str = Field(pattern=USERNAME_PATTERN)
+    to_device_id: int = Field(default=DEFAULT_DEVICE_ID, ge=MIN_DEVICE_ID, le=MAX_DEVICE_ID)
     envelope: dict[str, Any]
 
 
 class PendingMessage(BaseModel):
     from_username: str
+    from_device_id: int = DEFAULT_DEVICE_ID
     received_at: datetime
     envelope: dict[str, Any]
 

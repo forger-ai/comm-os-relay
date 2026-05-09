@@ -46,6 +46,41 @@ def init_db() -> None:
     from relay import db_models as _db_models  # noqa: F401  (registers models)
 
     SQLModel.metadata.create_all(engine)
+    _migrate_device_id()
+
+
+def _migrate_device_id() -> None:
+    """Idempotent backfill of `device_id` columns on pre-multi-device DBs.
+
+    Older relay snapshots predate per-device addressing. SQLModel's
+    `create_all` does not alter existing tables, so add the new columns
+    in place with default 1 (the legacy single-device assumption).
+    """
+    if not DATABASE_URL.startswith("sqlite"):
+        return
+
+    from sqlalchemy import text
+
+    additions = [
+        ("storedbundle", "device_id", "INTEGER NOT NULL DEFAULT 1"),
+        ("storedonetimeprekey", "device_id", "INTEGER NOT NULL DEFAULT 1"),
+        ("storedpendingmessage", "to_device_id", "INTEGER NOT NULL DEFAULT 1"),
+        ("storedpendingmessage", "from_device_id", "INTEGER NOT NULL DEFAULT 1"),
+    ]
+    with engine.begin() as connection:
+        for table, column, ddl in additions:
+            try:
+                rows = connection.execute(
+                    text(f"PRAGMA table_info({table})")
+                ).fetchall()
+            except Exception:
+                continue
+            names = {row[1] for row in rows}
+            if column in names:
+                continue
+            connection.execute(
+                text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+            )
 
 
 def get_session() -> Generator[Session, None, None]:

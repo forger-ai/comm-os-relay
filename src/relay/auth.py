@@ -10,12 +10,18 @@ The verifier:
 - rejects nonces it has seen in the last 10 minutes (replay protection);
 - looks up the sender's signing public key from the bundle store
   (or accepts an explicitly provided one for `/register`).
+
+Multi-device addressing: every signed request carries
+`X-CommOs-Device-Id` (default 1 for legacy single-device clients). The
+signing key is per-device, so the verifier resolves the pubkey by
+`(username, device_id)` rather than username alone.
 """
 
 from __future__ import annotations
 
 import hashlib
 import time
+from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional, Protocol
 
 from fastapi import HTTPException, Request, status
@@ -26,9 +32,20 @@ CLOCK_SKEW_SECONDS = 300
 REPLAY_WINDOW_SECONDS = 600
 
 HEADER_USERNAME = "X-CommOs-Username"
+HEADER_DEVICE_ID = "X-CommOs-Device-Id"
 HEADER_SIGNATURE = "X-CommOs-Signature"
 HEADER_TIMESTAMP = "X-CommOs-Timestamp"
 HEADER_NONCE = "X-CommOs-Nonce"
+
+DEFAULT_DEVICE_ID = 1
+
+
+@dataclass
+class AuthenticatedSender:
+    """The (username, device_id) that signed a request."""
+
+    username: str
+    device_id: int
 
 
 class ReplayCacheLike(Protocol):
@@ -51,29 +68,52 @@ def _canonical_signing_input(
     )
 
 
-def _read_headers(request: Request) -> tuple[str, str, str, str]:
+def _read_headers(request: Request) -> tuple[str, int, str, str, str]:
     headers = request.headers
     username = headers.get(HEADER_USERNAME) or headers.get(HEADER_USERNAME.lower())
     signature = headers.get(HEADER_SIGNATURE) or headers.get(HEADER_SIGNATURE.lower())
     timestamp = headers.get(HEADER_TIMESTAMP) or headers.get(HEADER_TIMESTAMP.lower())
     nonce = headers.get(HEADER_NONCE) or headers.get(HEADER_NONCE.lower())
+    raw_device = (
+        headers.get(HEADER_DEVICE_ID)
+        or headers.get(HEADER_DEVICE_ID.lower())
+        or str(DEFAULT_DEVICE_ID)
+    )
     if not username or not signature or not timestamp or not nonce:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="missing_auth_headers",
         )
-    return username, signature, timestamp, nonce
+    try:
+        device_id = int(raw_device)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid_device_id",
+        ) from error
+    if device_id < 1 or device_id > 255:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="device_id_out_of_range",
+        )
+    return username, device_id, signature, timestamp, nonce
 
 
 async def verify_request(
     request: Request,
     *,
     replay_cache: ReplayCacheLike,
-    resolve_signing_pubkey: Callable[[str], Awaitable[Optional[bytes]]],
+    resolve_signing_pubkey: Callable[[str, int], Awaitable[Optional[bytes]]],
     expected_signing_pubkey: Optional[bytes] = None,
-) -> str:
-    """Verify the signature on `request` and return the asserting username."""
-    username, signature_hex, timestamp_str, nonce = _read_headers(request)
+) -> AuthenticatedSender:
+    """Verify the signature on `request` and return the asserting sender."""
+    (
+        username,
+        device_id,
+        signature_hex,
+        timestamp_str,
+        nonce,
+    ) = _read_headers(request)
 
     try:
         timestamp = int(timestamp_str)
@@ -107,11 +147,11 @@ async def verify_request(
     if expected_signing_pubkey is not None:
         signing_pubkey = expected_signing_pubkey
     else:
-        signing_pubkey = await resolve_signing_pubkey(username)
+        signing_pubkey = await resolve_signing_pubkey(username, device_id)
         if signing_pubkey is None:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="unknown_username",
+                detail="unknown_username_or_device",
             )
 
     body_bytes = await request.body()
@@ -131,4 +171,4 @@ async def verify_request(
             detail="signature_invalid",
         ) from error
 
-    return username
+    return AuthenticatedSender(username=username, device_id=device_id)

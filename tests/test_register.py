@@ -85,7 +85,7 @@ def test_register_rebinding_with_different_key_returns_409(client):
     headers["Content-Type"] = "application/json"
     response = client.post("/register", content=body, headers=headers)
     assert response.status_code == 409
-    assert response.json()["detail"] == "username_already_bound_to_different_key"
+    assert response.json()["detail"] == "device_already_bound_to_different_key"
 
 
 def test_register_idempotent_with_same_key(client):

@@ -14,9 +14,15 @@ def _utcnow() -> datetime:
 
 
 class StoredBundle(SQLModel, table=True):
-    """One row per registered username."""
+    """One row per `(username, device_id)` registered with the relay.
+
+    Multi-device clients publish a separate bundle for each device; the
+    composite primary key keeps every device addressable independently.
+    Legacy single-device clients use `device_id=1`.
+    """
 
     username: str = Field(primary_key=True, index=True)
+    device_id: int = Field(default=1, primary_key=True)
     display_name: str
     registration_id: int
     identity_public_key: str
@@ -30,11 +36,17 @@ class StoredBundle(SQLModel, table=True):
 
 class StoredOneTimePreKey(SQLModel, table=True):
     __table_args__ = (
-        UniqueConstraint("username", "key_id", name="uq_otpk_username_key_id"),
+        UniqueConstraint(
+            "username",
+            "device_id",
+            "key_id",
+            name="uq_otpk_username_device_key_id",
+        ),
     )
 
     id: Optional[int] = Field(default=None, primary_key=True)
     username: str = Field(index=True)
+    device_id: int = Field(default=1, index=True)
     key_id: int
     public_key: str
     consumed: bool = Field(default=False, index=True)
@@ -44,7 +56,9 @@ class StoredOneTimePreKey(SQLModel, table=True):
 class StoredPendingMessage(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     to_username: str = Field(index=True)
+    to_device_id: int = Field(default=1, index=True)
     from_username: str
+    from_device_id: int = Field(default=1)
     received_at: datetime = Field(default_factory=_utcnow)
     envelope_json: str
 
