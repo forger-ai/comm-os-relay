@@ -4,7 +4,7 @@ Thin relay server for [CommOs](../workspace/apps/comm-os). Stores bundles and ci
 
 ## Status
 
-Persistent v0.4.0. Bundle publication, lookup, message queueing, and replay protection all live in a SQLite database under `data/relay.sqlite`. Mutating endpoints are signed.
+Persistent v0.5.0. Bundle publication, lookup, message queueing, and replay protection live in a SQLite database under `data/relay.sqlite`. Mutating endpoints are signed. Bundle reads are rate-limited per IP (token bucket, capacity 30, refill 30 / minute).
 
 ## What this server does
 
@@ -22,9 +22,10 @@ The relay uses SQLite by default (`data/relay.sqlite`). Override with `RELAY_DAT
 ## What this server does not do (yet)
 
 - Push events to listeners over WebSocket (clients poll `/messages/pending/{username}`).
-- Rate-limit or quota anything (e.g., bundle reads can be abused to drain OPKs).
 - Rotate or revoke a registered signing key.
 - Garbage-collect long-consumed one-time pre-keys.
+- Rate-limit anything other than bundle reads (signed `/messages` and `/messages/pending` are not rate-limited yet).
+- Persist the rate-limit buckets across restarts (in-process state, resets on relaunch).
 
 ## Authentication
 

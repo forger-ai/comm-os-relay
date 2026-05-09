@@ -6,6 +6,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 
 from relay.auth import REPLAY_WINDOW_SECONDS, verify_request
 from relay.db import init_db
+from relay.rate_limit import rate_limit_bundle_read
 from relay.store import BundleStore, MessageQueue, ReplayCache
 from relay.wire import (
     MAX_ENVELOPE_BYTES,
@@ -17,7 +18,7 @@ from relay.wire import (
 
 app = FastAPI(
     title="CommOs Relay",
-    version="0.4.0",
+    version="0.5.0",
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
@@ -78,7 +79,11 @@ async def register(bundle: RegisterBundle, request: Request) -> None:
     bundle_store.upsert(bundle)
 
 
-@app.get("/bundle/{username}", response_model=FetchedBundle)
+@app.get(
+    "/bundle/{username}",
+    response_model=FetchedBundle,
+    dependencies=[Depends(rate_limit_bundle_read)],
+)
 def fetch_bundle(username: str) -> FetchedBundle:
     stored = bundle_store.get(username)
     if stored is None:
@@ -100,7 +105,10 @@ def fetch_bundle(username: str) -> FetchedBundle:
     )
 
 
-@app.get("/bundle/{username}/stats")
+@app.get(
+    "/bundle/{username}/stats",
+    dependencies=[Depends(rate_limit_bundle_read)],
+)
 def bundle_stats(username: str) -> dict[str, int]:
     if bundle_store.get(username) is None:
         raise HTTPException(
