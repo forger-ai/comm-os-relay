@@ -4,7 +4,7 @@ Thin relay server for [CommOs](../workspace/apps/comm-os). Stores bundles and ci
 
 ## Status
 
-Persistent v0.5.0. Bundle publication, lookup, message queueing, and replay protection live in a SQLite database under `data/relay.sqlite`. Mutating endpoints are signed. Bundle reads are rate-limited per IP (token bucket, capacity 30, refill 30 / minute).
+Persistent v0.5.1. Bundle publication, lookup, message queueing, and replay protection live in a SQLite database under `data/relay.sqlite`. Mutating endpoints are signed. Bundle reads are rate-limited per IP (token bucket, capacity 30, refill 30 / minute). Backed by a 20-case pytest suite covering auth, rebinding, OPK consumption, FIFO drain, rate limiting, and replay protection.
 
 ## What this server does
 

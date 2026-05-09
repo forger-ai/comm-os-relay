@@ -18,7 +18,7 @@ from relay.wire import (
 
 app = FastAPI(
     title="CommOs Relay",
-    version="0.5.0",
+    version="0.5.1",
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",

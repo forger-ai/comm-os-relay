@@ -1,6 +1,6 @@
 [project]
 name = "comm-os-relay"
-version = "0.5.0"
+version = "0.5.1"
 description = "Thin relay server for CommOs. Stores ciphertext only; cannot read content."
 requires-python = ">=3.12"
 dependencies = [
